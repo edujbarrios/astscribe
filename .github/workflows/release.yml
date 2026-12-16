@@ -57,13 +57,21 @@ jobs:
           grep -q "^version: $VERSION$" CITATION.cff
           grep -q "^## \[$VERSION\]" CHANGELOG.md
 
-      - name: Ensure tag does not already exist
+      - name: Verify existing tag targets this commit
         env:
           TAG: ${{ steps.version.outputs.tag }}
         run: |
-          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
-            echo "Tag $TAG already exists; bump astscribe.__version__ before releasing."
-            exit 1
+          refs="$(git ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}")"
+          if [ -n "$refs" ]; then
+            target="$(printf '%s\n' "$refs" | awk -v ref="refs/tags/$TAG^{}" '$2 == ref {print $1}')"
+            if [ -z "$target" ]; then
+              target="$(printf '%s\n' "$refs" | awk -v ref="refs/tags/$TAG" '$2 == ref {print $1}')"
+            fi
+            if [ "$target" != "$GITHUB_SHA" ]; then
+              echo "Tag $TAG belongs to another commit; refusing to overwrite it."
+              exit 1
+            fi
+            echo "Reusing existing tag $TAG for this exact commit."
           fi
 
   build:
@@ -82,7 +90,9 @@ jobs:
         run: python -m pip install build twine
 
       - name: Build distributions
-        run: python -m build
+        run: |
+          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
+          python -m build
 
       - name: Validate distributions
         run: python -m twine check dist/*
@@ -150,6 +160,11 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
+          if target="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha 2>/dev/null)"; then
+            test "$target" = "$GITHUB_SHA"
+            echo "Release tag already points to this commit."
+            exit 0
+          fi
           TAG_OBJECT_SHA="$(
             gh api --method POST "repos/$GITHUB_REPOSITORY/git/tags" \
               -f tag="$TAG" \
@@ -170,15 +185,29 @@ jobs:
       name: pypi
       url: https://pypi.org/p/astscribe
     permissions:
+      contents: read
       id-token: write
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
       - uses: actions/download-artifact@v6
         with:
           name: python-package-distributions
           path: dist/
 
+      - name: Verify existing PyPI artifacts before retry
+        id: pypi
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: python scripts/check_pypi_release.py "$VERSION" dist
+
       - name: Publish to PyPI
+        if: steps.pypi.outputs.complete != 'true'
         uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: ${{ steps.pypi.outputs.existing }}
 
   github-release:
     needs: [prepare, publish]
@@ -192,6 +221,11 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            test "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = false
+            echo "GitHub Release already exists."
+            exit 0
+          fi
           gh release create "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \

@@ -75,6 +75,8 @@ class SemanticRegistry:
             raise TypeError("analyzer must be callable.")
         if scope not in {"source", "statement"}:
             raise ValueError("scope must be 'source' or 'statement'.")
+        if any(existing is analyzer for existing in self._analyzers.get(framework, ())):
+            raise ValueError("This analyzer is already registered for the framework.")
         self._analyzers.setdefault(framework, []).append(analyzer)
         if scope == "source":
             self._source_analyzers.add((framework, id(analyzer)))
