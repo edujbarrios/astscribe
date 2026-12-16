@@ -13,6 +13,7 @@ from astscribe.parser import (
 from astscribe.parser.context import scope_contexts
 from astscribe.parser.reachability import prune_statically_unreachable
 from astscribe.patterns import detect_inference, detect_training_step
+from astscribe.patterns.sites import OperationSites
 from astscribe.semantics import DEFAULT_REGISTRY, SemanticRegistry
 from astscribe.sir import AnalysisResult
 
@@ -101,8 +102,9 @@ def _analyze_parsed(
             unique_claims.append(claim)
     result.claims = unique_claims
 
-    result.training_step = detect_training_step(result.operations)
-    result.inference = detect_inference(result.operations)
+    sites = OperationSites(effective_tree, parsed.source)
+    result.training_step = detect_training_step(result.operations, sites)
+    result.inference = detect_inference(result.operations, sites)
     return result, current_imports, current_symbols
 
 

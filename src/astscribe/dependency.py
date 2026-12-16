@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
 EventKind = Literal["read", "write", "delete"]
+_FlowKind = Literal["branch_start", "branch_else", "branch_end"]
 ScopeKind = Literal["class", "comprehension"]
 _BUILTIN_NAMES = frozenset(dir(__import__("builtins"))) | {
     "__name__",
@@ -48,9 +49,14 @@ class NotebookDependencyGraph:
     nodes: tuple[CellDependencyNode, ...]
     edges: tuple[CellDependencyEdge, ...]
     redefinitions: tuple[SymbolRedefinition, ...]
+    conditional_edges: tuple[CellDependencyEdge, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        # Preserve the existing payload for graphs without conditional edges.
+        if not self.conditional_edges:
+            data.pop("conditional_edges")
+        return data
 
     def parents(self, cell: int) -> tuple[int, ...]:
         return tuple(
@@ -81,10 +87,16 @@ class NotebookDependencyGraph:
             return "No cross-cell symbol dependencies were detected."
 
         lines = ["# Cell dependency graph", ""]
+        conditional = {
+            (edge.producer_cell, edge.consumer_cell): edge.symbols
+            for edge in self.conditional_edges
+        }
         for edge in self.edges:
             symbols = ", ".join(edge.symbols)
+            possible = conditional.get((edge.producer_cell, edge.consumer_cell), ())
+            suffix = f" (possible: {', '.join(possible)})" if possible else ""
             lines.append(
-                f"Cell {edge.producer_cell} -> Cell {edge.consumer_cell} [{symbols}]"
+                f"Cell {edge.producer_cell} -> Cell {edge.consumer_cell} [{symbols}]{suffix}"
             )
         return "\n".join(lines)
 
@@ -101,9 +113,15 @@ class NotebookDependencyGraph:
         return "\n".join(lines)
 
 
+@dataclass(frozen=True)
+class _FlowMarker:
+    kind: _FlowKind
+
+
 class _EventCollector(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.events: list[SymbolEvent] = []
+    def __init__(self, *, branch_sensitive: bool = False) -> None:
+        self.events: list[SymbolEvent | _FlowMarker] = []
+        self._branch_sensitive = branch_sensitive
         self._locals: list[set[str]] = []
         self._scope_kinds: list[ScopeKind] = []
 
@@ -190,9 +208,22 @@ class _EventCollector(ast.NodeVisitor):
 
     def _visit_for(self, node: ast.For | ast.AsyncFor) -> None:
         self.visit(node.iter)
-        self._write_target(node.target)
-        for statement in node.body:
-            self.visit(statement)
+        if self._branch_sensitive:
+            # Zero iterations is possible. Model one iteration versus none;
+            # loop-carried fixed points and break/else are not inferred.
+            before = [set(scope) for scope in self._locals]
+            self.events.append(_FlowMarker("branch_start"))
+            self._write_target(node.target)
+            for statement in node.body:
+                self.visit(statement)
+            self._locals = [
+                a & b for a, b in zip(before, self._locals, strict=True)
+            ]
+            self.events.extend((_FlowMarker("branch_else"), _FlowMarker("branch_end")))
+        else:
+            self._write_target(node.target)
+            for statement in node.body:
+                self.visit(statement)
         for statement in node.orelse:
             self.visit(statement)
 
@@ -341,9 +372,27 @@ class _EventCollector(ast.NodeVisitor):
             for statement in body:
                 self.visit(statement)
             return
-        # Unknown branch conditions are not assumed to be true or false.
-        for statement in (*node.body, *node.orelse):
+        # Unknown branch conditions are alternatives, not sequential writes.
+        self._alternatives(node.body, node.orelse)
+
+    def _alternatives(self, left: list[ast.stmt], right: list[ast.stmt]) -> None:
+        if not self._branch_sensitive:
+            for statement in (*left, *right):
+                self.visit(statement)
+            return
+        before = [set(scope) for scope in self._locals]
+        self.events.append(_FlowMarker("branch_start"))
+        for statement in left:
             self.visit(statement)
+        left_locals = [set(scope) for scope in self._locals]
+        self._locals = [set(scope) for scope in before]
+        self.events.append(_FlowMarker("branch_else"))
+        for statement in right:
+            self.visit(statement)
+        self._locals = [
+            a & b for a, b in zip(left_locals, self._locals, strict=True)
+        ]
+        self.events.append(_FlowMarker("branch_end"))
 
     def visit_While(self, node: ast.While) -> None:
         self.visit(node.test)
@@ -351,8 +400,13 @@ class _EventCollector(ast.NodeVisitor):
             for statement in node.orelse:
                 self.visit(statement)
             return
-        for statement in (*node.body, *node.orelse):
-            self.visit(statement)
+        if self._branch_sensitive:
+            self._alternatives(node.body, [])
+            for statement in node.orelse:
+                self.visit(statement)
+        else:
+            for statement in (*node.body, *node.orelse):
+                self.visit(statement)
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         for decorator in node.decorator_list:
@@ -436,7 +490,17 @@ def collect_symbol_events(source: str) -> tuple[SymbolEvent, ...]:
     tree = ast.parse(source)
     collector = _EventCollector()
     collector.visit(tree)
-    return tuple(collector.events)
+    return tuple(event for event in collector.events if isinstance(event, SymbolEvent))
+
+
+_Producers = dict[str, set[int | None]]
+
+
+def _merge_producers(left: _Producers, right: _Producers) -> _Producers:
+    return {
+        name: left.get(name, {None}) | right.get(name, {None})
+        for name in left.keys() | right.keys()
+    }
 
 
 def build_dependency_graph(
@@ -445,9 +509,10 @@ def build_dependency_graph(
     barriers: tuple[int, ...] = (),
 ) -> NotebookDependencyGraph:
     """Resolve source-order dependencies without crossing unknown-code boundaries."""
-    producer: dict[str, int] = {}
+    producer: _Producers = {}
     nodes: list[CellDependencyNode] = []
     edge_symbols: dict[tuple[int, int], set[str]] = {}
+    possible_symbols: dict[tuple[int, int], set[str]] = {}
     redefinitions: list[SymbolRedefinition] = []
 
     barrier_positions = iter(sorted(barriers))
@@ -460,20 +525,39 @@ def build_dependency_graph(
             producer.clear()
             next_barrier = next(barrier_positions, None)
 
-        events = collect_symbol_events(source)
+        collector = _EventCollector(branch_sensitive=True)
+        collector.visit(ast.parse(source))
+        branches: list[tuple[_Producers, _Producers | None]] = []
         defines: set[str] = set()
         reads: set[str] = set()
         unresolved: set[str] = set()
 
-        for event in events:
+        for event in collector.events:
+            if isinstance(event, _FlowMarker):
+                if event.kind == "branch_start":
+                    branches.append((producer.copy(), None))
+                elif event.kind == "branch_else":
+                    initial, _ = branches[-1]
+                    branches[-1] = (initial, producer)
+                    producer = initial.copy()
+                else:
+                    _, left = branches.pop()
+                    assert left is not None
+                    producer = _merge_producers(left, producer)
+                continue
+
             if event.kind == "read":
                 reads.add(event.symbol)
-                source_cell = producer.get(event.symbol)
-                if source_cell is None:
-                    if event.symbol not in _BUILTIN_NAMES:
-                        unresolved.add(event.symbol)
-                elif source_cell != cell:
-                    edge_symbols.setdefault((source_cell, cell), set()).add(event.symbol)
+                sources = producer.get(event.symbol, {None})
+                if None in sources and event.symbol not in _BUILTIN_NAMES:
+                    unresolved.add(event.symbol)
+                for source_cell in sources:
+                    if source_cell is None or source_cell == cell:
+                        continue
+                    key = (source_cell, cell)
+                    edge_symbols.setdefault(key, set()).add(event.symbol)
+                    if len(sources) > 1 or branches:
+                        possible_symbols.setdefault(key, set()).add(event.symbol)
                 continue
 
             if event.kind == "delete":
@@ -481,16 +565,18 @@ def build_dependency_graph(
                 continue
 
             defines.add(event.symbol)
-            previous_cell = producer.get(event.symbol)
-            if previous_cell is not None and previous_cell != cell:
-                redefinitions.append(
-                    SymbolRedefinition(
-                        symbol=event.symbol,
-                        previous_cell=previous_cell,
-                        new_cell=cell,
+            previous = producer.get(event.symbol, {None})
+            if len(previous) == 1 and not branches:
+                previous_cell = next(iter(previous))
+                if previous_cell is not None and previous_cell != cell:
+                    redefinitions.append(
+                        SymbolRedefinition(
+                            symbol=event.symbol,
+                            previous_cell=previous_cell,
+                            new_cell=cell,
+                        )
                     )
-                )
-            producer[event.symbol] = cell
+            producer[event.symbol] = {cell}
 
         nodes.append(
             CellDependencyNode(
@@ -513,4 +599,8 @@ def build_dependency_graph(
         nodes=tuple(nodes),
         edges=edges,
         redefinitions=tuple(redefinitions),
+        conditional_edges=tuple(
+            CellDependencyEdge(start, end, tuple(sorted(names)))
+            for (start, end), names in sorted(possible_symbols.items())
+        ),
     )
