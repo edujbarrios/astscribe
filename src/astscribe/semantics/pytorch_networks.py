@@ -121,7 +121,8 @@ def analyze_pytorch_networks(
 ) -> SemanticOutput:
     operations: list[Operation] = []
     claims: list[Claim] = []
-    for node in ast.walk(parsed.tree):
+    contextual_nodes = parsed.contextual_nodes(imports, symbols)
+    for node, imports, symbols in contextual_nodes:
         if not isinstance(node, ast.Call):
             continue
         dotted = _dotted(node.func)

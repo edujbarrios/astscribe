@@ -59,7 +59,8 @@ def analyze_pytorch_reproducibility(
     operations: list[Operation] = []
     claims: list[Claim] = []
 
-    for node in ast.walk(parsed.tree):
+    contextual_nodes = parsed.contextual_nodes(imports, symbols)
+    for node, imports, symbols in contextual_nodes:
         if isinstance(node, ast.Assign | ast.AnnAssign):
             target, value_node = _assigned_value(node)
             if target is None or value_node is None:

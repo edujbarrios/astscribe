@@ -5,7 +5,7 @@ type: software
 authors:
   - family-names: "Barrios"
     given-names: "Eduardo J."
-version: 0.14.3
+version: 0.15.0
 date-released: 2026-12-16
 repository-code: "https://github.com/edujbarrios/astscribe"
 url: "https://github.com/edujbarrios/astscribe"

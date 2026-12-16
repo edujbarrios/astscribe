@@ -10,8 +10,10 @@ from astscribe.parser import (
     parse_source,
     update_import_table,
 )
+from astscribe.parser.context import scope_contexts
 from astscribe.parser.reachability import prune_statically_unreachable
 from astscribe.patterns import detect_inference, detect_training_step
+from astscribe.patterns.sites import OperationSites
 from astscribe.semantics import DEFAULT_REGISTRY, SemanticRegistry
 from astscribe.sir import AnalysisResult
 
@@ -35,11 +37,15 @@ def _analyze_parsed(
     # source-order symbol tracking; preserve original AST source locations.
     effective_tree = prune_statically_unreachable(parsed.tree)
     for statement in effective_tree.body:
+        tree = ast.Module(body=[statement], type_ignores=[])
         single = ParsedSource(
             source=parsed.source,
-            tree=ast.Module(body=[statement], type_ignores=[]),
+            tree=tree,
             lines=parsed.lines,
             cell=parsed.cell,
+            contexts=scope_contexts(
+                tree, current_imports, current_symbols, source=parsed.source, cell=parsed.cell
+            ),
         )
         snapshots.append((single, current_imports.copy(), current_symbols.copy()))
 
@@ -57,8 +63,18 @@ def _analyze_parsed(
     for framework, analyzers in selected_registry.analyzers().items():
         framework_detected = False
         for analyzer in analyzers:
-            for statement, statement_imports, statement_symbols in snapshots:
-                semantic = analyzer(statement, statement_imports, statement_symbols)
+            if selected_registry.is_source_analyzer(framework, analyzer):
+                source_view = ParsedSource(
+                    source=parsed.source, tree=effective_tree, lines=parsed.lines, cell=parsed.cell,
+                    contexts=scope_contexts(
+                        effective_tree, imports, symbols, source=parsed.source, cell=parsed.cell
+                    ),
+                )
+                inputs = [(source_view, imports.copy(), symbols.copy())]
+            else:
+                inputs = snapshots
+            for statement, statement_imports, statement_symbols in inputs:
+                semantic = analyzer(statement, statement_imports.copy(), statement_symbols.copy())
                 if semantic.operations or semantic.claims:
                     framework_detected = True
                     result.operations.extend(semantic.operations)
@@ -86,8 +102,9 @@ def _analyze_parsed(
             unique_claims.append(claim)
     result.claims = unique_claims
 
-    result.training_step = detect_training_step(result.operations)
-    result.inference = detect_inference(result.operations)
+    sites = OperationSites(effective_tree, parsed.source)
+    result.training_step = detect_training_step(result.operations, sites)
+    result.inference = detect_inference(result.operations, sites)
     return result, current_imports, current_symbols
 
 

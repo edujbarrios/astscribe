@@ -48,7 +48,7 @@ the name in advance.
 
 The production workflow reads the package version from `astscribe.__version__`,
 rejects releases from branches other than `main`, validates metadata, refuses to
-overwrite an existing version tag, builds and smoke-tests the distributions, creates
+overwrite a version tag pointing at another commit, builds and smoke-tests the distributions, creates
 the annotated `vX.Y.Z` tag, publishes those exact artifacts to PyPI with Trusted
 Publishing, and finally creates the matching GitHub Release.
 
@@ -56,3 +56,13 @@ A guarded push trigger also supports repository automation: changes to release
 metadata (`astscribe.__version__`, `CITATION.cff`, `CHANGELOG.md`, or the workflow
 itself) on `main` publish only when the commit message contains `[publish-pypi]`.
 Normal source-code pushes never publish a release.
+
+## Recover an interrupted production release
+
+Use **Re-run failed jobs** on the original release workflow. The existing tag is
+reused only when it resolves to the same commit. Before uploading, the workflow
+checks any already-published filenames and SHA-256 digests against the downloaded
+artifacts. Matching files are skipped, a fully uploaded version is not uploaded
+again, and mismatched or yanked files stop the workflow. A new complete run may
+rebuild a different artifact; if this occurs, use the original run's artifacts.
+The workflow never deletes or moves tags or overwrites immutable PyPI files.

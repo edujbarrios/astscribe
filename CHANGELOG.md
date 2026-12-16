@@ -5,6 +5,22 @@ All notable changes to ASTScribe will be documented in this file.
 Versions 0.1.0 through 0.7.0 were internal development milestones and were not
 published to PyPI.
 
+## [0.15.0] - 2026-12-16
+
+### Added
+
+- Lexical and source-ordered binding snapshots for semantic visitors, including nested function, class, comprehension, loop and context-manager scopes.
+- Alternative reaching producers for unknown if/else branches and zero-or-one loop iterations. The graph exposes `conditional_edges` in addition to its existing union of edges.
+- Correlate PyTorch forward, mode, gradient context, backward and update operations by source position and execution region instead of combining an unordered set of operation names.
+- Explicit custom analyzer scopes: source (once per cell or source) and statement (opt-in), with `ParsedSource.statement_source` and `contextual_nodes()`.
+- Recover release retries on the same commit, verifying SHA-256 digests of existing immutable PyPI artifacts before skipping uploads.
+
+### Compatibility and limits
+
+- No new runtime dependencies. Existing reports retain their previous fields; conditional graphs add an optional JSON key. Impact reports include possible dependencies.
+- Custom analyzers that require per-statement invocation should register with `scope="statement"`.
+- The analysis remains static and conservative. It does not execute code, prove branch feasibility, infer full call graphs, or verify tensor/model/optimizer identity.
+
 ## [0.14.3] - 2026-12-16
 
 ### Fixed

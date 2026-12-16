@@ -39,7 +39,7 @@ Original `.ipynb` indices are preserved, so Markdown cells or skipped cells can 
 
 ## Edges
 
-An edge means that a supported symbol read in one cell resolved to a symbol produced by an earlier analyzed cell.
+An edge means that a supported symbol read in one cell may resolve to a symbol produced by an earlier analyzed cell. `conditional_edges` identifies the subset for which a supported alternative path or conditional read makes the dependency uncertain.
 
 For example:
 
@@ -122,11 +122,11 @@ The current graph intentionally avoids several common false dependencies:
 
 ## Control-flow model
 
-The v0.6 graph is flow-sensitive to supported syntactic event order but is **not branch-sensitive**.
+Since v0.15, unknown `if` branches are analyzed from separate incoming states and their possible producers are merged. For `for` and `while`, zero iterations and a representative iteration are considered.
 
-ASTScribe does not attempt to prove which branch of an `if`, `try`, or other conditional construct executed in a historical notebook session. Definitions inside supported control-flow syntax are therefore structural static observations, not proof of runtime state.
+For example, after `x = 1` in cell 0 and `if flag: x = 2` in cell 1, a read of `x` in cell 2 may depend on either cell. Both edges are present in `edges` and in `conditional_edges`. Text reports label possible symbols; JSON adds `conditional_edges` only when nonempty. Impact traversal uses the union, so it is a possible rather than guaranteed blast radius. A path with no prior definition still produces an unresolved read.
 
-This is deliberate. A future control-flow graph layer could represent alternative reaching definitions explicitly, but v0.6 does not collapse that uncertainty into a false runtime claim.
+ASTScribe does not prove which branch executed. Exception and match paths, loop-carried fixed points, and break/else behavior are not fully modeled. Conditional writes are not reported as definite redefinitions.
 
 ## Function and class definitions
 
