@@ -8,7 +8,7 @@ _ALLOWED = {EvidenceLevel.E1, EvidenceLevel.E2, EvidenceLevel.E3}
 def render_scientific(result: AnalysisResult) -> str:
     claims = [claim for claim in result.claims if claim.evidence.level in _ALLOWED]
     if not claims:
-        return "No evidence-backed PyTorch methodology could be inferred from the analyzed source."
+        return "No evidence-backed methodology could be inferred from the analyzed source."
 
     if result.training_step:
         heading = "Training procedure"

@@ -5,6 +5,19 @@ All notable changes to ASTScribe will be documented in this file.
 Versions 0.1.0 through 0.7.0 were internal development milestones and were not
 published to PyPI.
 
+## [0.14.3] - 2026-12-16
+
+### Fixed
+
+- Avoid treating relative imports as external ML framework imports, and invalidate known aliases and framework roots after wildcard imports.
+- Respect explicit and statically resolved boolean flags for PyTorch training mode, inference mode and autocast; omit activation claims for unknown flags.
+- Reduce false PyTorch model-mode and backward claims for incompatible receivers while retaining conventional model-name support.
+- Use framework-neutral fallback explanations in all renderers.
+
+### Compatibility
+
+- No new runtime dependencies or public API/schema changes. Dynamic scope and control-flow resolution remain conservative limitations.
+
 ## [0.14.2] - 2026-11-20
 
 ### Fixed
