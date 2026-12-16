@@ -282,10 +282,10 @@ def analyze_pytorch(
     contextual_claims: set[str] = set()
     epoch_candidates: list[tuple[ast.For, int]] = []
 
-    for node in ast.walk(parsed.tree):
+    for node, imports, symbols in parsed.contextual_nodes(imports, symbols):
         if isinstance(node, ast.For):
             epochs = _epoch_count(node, symbols)
-            if epochs is not None:
+            if epochs is not None and _has_pytorch_context(imports, symbols):
                 epoch_candidates.append((node, epochs))
 
         if isinstance(node, ast.With):
@@ -689,14 +689,13 @@ def analyze_pytorch(
                 )
             )
 
-    if _has_pytorch_context(imports, symbols):
-        for node, epochs in epoch_candidates:
-            ev = _evidence(parsed, node.iter, EvidenceLevel.E2, "pytorch.epoch_loop")
-            operations.append(
-                Operation("epoch_loop", "pytorch", attributes={"epochs": epochs}, evidence=ev)
-            )
-            claims.append(
-                Claim(f"The training procedure is configured to iterate for {epochs} epochs.", ev)
-            )
+    for epoch_node, epochs in epoch_candidates:
+        ev = _evidence(parsed, epoch_node.iter, EvidenceLevel.E2, "pytorch.epoch_loop")
+        operations.append(
+            Operation("epoch_loop", "pytorch", attributes={"epochs": epochs}, evidence=ev)
+        )
+        claims.append(
+            Claim(f"The training procedure is configured to iterate for {epochs} epochs.", ev)
+        )
 
     return SemanticOutput(operations=operations, claims=claims)

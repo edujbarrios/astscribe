@@ -134,7 +134,7 @@ def analyze_pytorch_ecosystem(
 ) -> SemanticOutput:
     operations: list[Operation] = []
     claims: list[Claim] = []
-    for node in ast.walk(parsed.tree):
+    for node, imports, symbols in parsed.contextual_nodes(imports, symbols):
         if not isinstance(node, ast.Call):
             continue
         dotted = _dotted(node.func)

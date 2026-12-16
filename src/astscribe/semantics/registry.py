@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Protocol, cast
+from typing import Literal, Protocol, cast
 
 from astscribe.parser import ImportTable, ParsedSource, SymbolTable
 from astscribe.sir import Claim, Operation
@@ -36,6 +36,7 @@ SemanticAnalyzer = Callable[
 
 class SemanticRegistry:
     def __init__(self) -> None:
+        self._source_analyzers: set[tuple[str, int]] = set()
         self._analyzers: dict[str, list[SemanticAnalyzer]] = {
             "pytorch": [
                 cast(SemanticAnalyzer, analyze_pytorch),
@@ -58,13 +59,28 @@ class SemanticRegistry:
             "torchmetrics": [cast(SemanticAnalyzer, analyze_torchmetrics)],
         }
 
-    def register(self, framework: str, analyzer: SemanticAnalyzer) -> None:
-        """Register a custom analyzer on this registry instance."""
+    def register(
+        self, framework: str, analyzer: SemanticAnalyzer, *,
+        scope: Literal["source", "statement"] = "source",
+    ) -> None:
+        """Register an analyzer once per source (default) or per top-level statement.
+
+        Source analyzers receive incoming bindings and a lexical contextual walk;
+        statement analyzers receive bindings immediately before the statement.
+        Both receive the complete source and original AST coordinates.
+        """
         if not isinstance(framework, str) or not framework.strip():
             raise ValueError("framework must be a non-empty string.")
         if not callable(analyzer):
             raise TypeError("analyzer must be callable.")
+        if scope not in {"source", "statement"}:
+            raise ValueError("scope must be 'source' or 'statement'.")
         self._analyzers.setdefault(framework, []).append(analyzer)
+        if scope == "source":
+            self._source_analyzers.add((framework, id(analyzer)))
+
+    def is_source_analyzer(self, framework: str, analyzer: SemanticAnalyzer) -> bool:
+        return (framework, id(analyzer)) in self._source_analyzers
 
     def analyzers(self) -> dict[str, tuple[SemanticAnalyzer, ...]]:
         return {
