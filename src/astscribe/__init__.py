@@ -16,7 +16,7 @@ from .pipeline import ExperimentPipeline, PipelineStage
 from .semantics import SemanticRegistry
 from .sir import AnalysisResult
 
-__version__ = "0.14.2"
+__version__ = "0.14.3"
 
 __all__ = [
     "AnalysisResult",

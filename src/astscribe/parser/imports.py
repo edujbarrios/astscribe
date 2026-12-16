@@ -56,12 +56,15 @@ def update_import_table(
 
         if isinstance(node, ast.ImportFrom):
             if any(alias.name == "*" for alias in node.names):
+                # A wildcard import may replace any currently known binding.
+                table.shadowed.update(table.aliases)
+                table.shadowed.update(_FRAMEWORK_ROOTS)
                 table.aliases.clear()
                 continue
 
             for alias in node.names:
                 local = alias.asname or alias.name
-                if node.module is None:
+                if node.level or node.module is None:
                     table.aliases.pop(local, None)
                     table.shadowed.add(local)
                 else:
@@ -72,6 +75,7 @@ def update_import_table(
         effects = collect_binding_effects(node)
         if effects.clears_all:
             table.shadowed.update(table.aliases)
+            table.shadowed.update(_FRAMEWORK_ROOTS)
             table.aliases.clear()
         for name in effects.names:
             if name in table.aliases or name in _FRAMEWORK_ROOTS:

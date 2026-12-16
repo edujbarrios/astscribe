@@ -104,6 +104,64 @@ def _constructor_for_subject(node: ast.AST, symbols: SymbolTable) -> str | None:
     return symbols.resolve_constructor(root) if root else None
 
 
+def _enabled(
+    call: ast.Call, symbols: SymbolTable, *, keyword: str, position: int,
+) -> bool | None:
+    """Resolve a boolean mode flag, distinguishing omission from uncertainty."""
+    for argument in call.keywords:
+        if argument.arg == keyword:
+            value = symbols.resolve_constant(argument.value)
+            return value if isinstance(value, bool) else None
+    if len(call.args) > position and not any(
+        isinstance(arg, ast.Starred) for arg in call.args[:position + 1]
+    ):
+        value = symbols.resolve_constant(call.args[position])
+        return value if isinstance(value, bool) else None
+    if any(isinstance(arg, ast.Starred) for arg in call.args) or any(
+        argument.arg is None for argument in call.keywords
+    ):
+        return None
+    return True
+
+
+def _model_mode_subject(
+    node: ast.AST, imports: ImportTable, symbols: SymbolTable,
+) -> bool:
+    root = _root_name(node)
+    if root is None:
+        return False
+    constructor = symbols.resolve_constructor(root)
+    if constructor is not None:
+        return constructor.startswith((
+            "torch.nn.", "torchvision.models.", "transformers.AutoModel",
+            "peft.PeftModel",
+        ))
+    if root in symbols.constants or root in imports.aliases or root in imports.shadowed:
+        return False
+    name = dotted_name(node) or ""
+    return name.rsplit(".", 1)[-1] in {"model", "net", "network", "module"}
+
+
+def _incompatible_backward_receiver(
+    node: ast.AST, imports: ImportTable, symbols: SymbolTable,
+) -> bool:
+    root = _root_name(node)
+    if root is None:
+        return False
+    if root in symbols.constants or root in imports.shadowed:
+        return True
+    imported = imports.aliases.get(root)
+    constructor = symbols.resolve_constructor(root)
+    if imported is not None and not imported.startswith(("torch.", "torch")):
+        return True
+    # Known third-party constructors are not evidence of a PyTorch tensor.
+    # Do not reject local loss factories or chained scaler.scale() calls.
+    return bool(constructor and constructor.startswith((
+        "sklearn.", "numpy.", "pandas.", "tensorflow.", "keras.", "jax.",
+        "builtins.",
+    )))
+
+
 def _describe_optimizer(algorithm: str, attributes: dict[str, Any]) -> str:
     details: list[str] = []
     if "lr" in attributes:
@@ -249,6 +307,8 @@ def analyze_pytorch(
                         )
                     )
                 elif path == "torch.inference_mode":
+                    if _enabled(item.context_expr, symbols, keyword="mode", position=0) is not True:
+                        continue
                     ev = _evidence(
                         parsed,
                         item.context_expr,
@@ -265,8 +325,17 @@ def analyze_pytorch(
                         )
                     )
                 elif path in _AUTOCAST_PATHS:
+                    # Legacy CUDA autocast takes enabled first; torch.amp.autocast
+                    # takes device_type, dtype, then enabled.
+                    position = 0 if path == "torch.cuda.amp.autocast" else 2
+                    if _enabled(
+                        item.context_expr, symbols, keyword="enabled", position=position
+                    ) is not True:
+                        continue
                     device_type = None
-                    if item.context_expr.args:
+                    if path == "torch.cuda.amp.autocast":
+                        device_type = "cuda"
+                    elif item.context_expr.args:
                         device_type = _literal(symbols, item.context_expr.args[0])
                     params = _keyword_values(item.context_expr, symbols)
                     device_type = params.get("device_type", device_type)
@@ -292,19 +361,24 @@ def analyze_pytorch(
             continue
 
         if path.endswith(".train") and isinstance(node.func, ast.Attribute):
-            ev = _evidence(parsed, node, EvidenceLevel.E3, "pytorch.model_train")
+            if not _model_mode_subject(node.func.value, imports, symbols):
+                continue
+            mode = _enabled(node, symbols, keyword="mode", position=0)
+            if mode is None:
+                continue
+            kind = "training_mode" if mode else "evaluation_mode"
+            rule = "pytorch.model_train" if mode else "pytorch.model_eval"
+            label = "training" if mode else "evaluation"
+            ev = _evidence(parsed, node, EvidenceLevel.E3, rule)
             operations.append(
-                Operation(
-                    "training_mode",
-                    "pytorch",
-                    subject=dotted_name(node.func.value),
-                    evidence=ev,
-                )
+                Operation(kind, "pytorch", subject=dotted_name(node.func.value), evidence=ev)
             )
-            claims.append(Claim("The model is explicitly configured in training mode.", ev))
+            claims.append(Claim(f"The model is explicitly configured in {label} mode.", ev))
             continue
 
         if path.endswith(".eval") and isinstance(node.func, ast.Attribute):
+            if not _model_mode_subject(node.func.value, imports, symbols):
+                continue
             ev = _evidence(parsed, node, EvidenceLevel.E3, "pytorch.model_eval")
             operations.append(
                 Operation(
@@ -318,6 +392,10 @@ def analyze_pytorch(
             continue
 
         if path == "backward" or path.endswith(".backward"):
+            if isinstance(node.func, ast.Attribute) and _incompatible_backward_receiver(
+                node.func.value, imports, symbols
+            ):
+                continue
             ev = _evidence(parsed, node, EvidenceLevel.E3, "pytorch.backward")
             operations.append(Operation("backward_pass", "pytorch", evidence=ev))
             claims.append(

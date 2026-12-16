@@ -10,4 +10,4 @@ def render_concise(result: AnalysisResult) -> str:
         return "Performs PyTorch inference using evaluation-oriented execution semantics."
     if result.claims:
         return " ".join(claim.text for claim in result.claims[:2])
-    return "No supported PyTorch semantics were identified in the analyzed source."
+    return "No supported framework semantics were identified in the analyzed source."
