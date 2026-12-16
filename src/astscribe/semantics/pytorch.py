@@ -282,7 +282,8 @@ def analyze_pytorch(
     contextual_claims: set[str] = set()
     epoch_candidates: list[tuple[ast.For, int]] = []
 
-    for node, imports, symbols in parsed.contextual_nodes(imports, symbols):
+    contextual_nodes = parsed.contextual_nodes(imports, symbols)
+    for node, imports, symbols in contextual_nodes:
         if isinstance(node, ast.For):
             epochs = _epoch_count(node, symbols)
             if epochs is not None and _has_pytorch_context(imports, symbols):

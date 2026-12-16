@@ -210,7 +210,8 @@ def analyze_pytorch_experiment(
     claims: list[Claim] = []
     assigned = _assigned_calls(parsed.tree)
 
-    for node, imports, symbols in parsed.contextual_nodes(imports, symbols):
+    contextual_nodes = parsed.contextual_nodes(imports, symbols)
+    for node, imports, symbols in contextual_nodes:
         if isinstance(node, ast.Assign):
             if len(node.targets) == 1 and isinstance(node.targets[0], ast.Attribute):
                 target = _dotted_name(node.targets[0])

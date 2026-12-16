@@ -152,7 +152,8 @@ def analyze_multimodal(
         )
         claims.append(Claim(message, ev))
 
-    for node, imports, symbols in parsed.contextual_nodes(imports, symbols):
+    contextual_nodes = parsed.contextual_nodes(imports, symbols)
+    for node, imports, symbols in contextual_nodes:
         if not isinstance(node, ast.Call):
             continue
         dotted = _dotted(node.func)
